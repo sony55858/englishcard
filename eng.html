@@ -204,6 +204,7 @@
 
     <div class="actions">
       <button id="runBtn" class="primary" type="button">開始辨識</button>
+      <button id="clearPhotosBtn" class="secondary" type="button">清除已選照片</button>
       <button id="saveDriveBtn" class="drive-btn" type="button">存到 Google Drive（unit+日期.txt）</button>
       <button id="copyBtn" class="secondary" type="button">複製結果</button>
       <button id="dlBtn" class="secondary" type="button">本機下載 .txt</button>
@@ -230,6 +231,7 @@
     const photosEl = document.getElementById('photos');
     const thumbsEl = document.getElementById('thumbs');
     const runBtn = document.getElementById('runBtn');
+    const clearPhotosBtn = document.getElementById('clearPhotosBtn');
     const saveDriveBtn = document.getElementById('saveDriveBtn');
     const copyBtn = document.getElementById('copyBtn');
     const dlBtn = document.getElementById('dlBtn');
@@ -244,6 +246,8 @@
     const STORAGE_DRIVE_SECRET = 'new_vocab_drive_secret_v2';
     const STORAGE_TXT = 'new_vocab_txt_v2';
 
+    let currentObjectUrls = [];
+
     if (localStorage.getItem(STORAGE_KEY)) apiKeyEl.value = localStorage.getItem(STORAGE_KEY);
     if (localStorage.getItem(STORAGE_MODEL)) modelEl.value = localStorage.getItem(STORAGE_MODEL);
     if (localStorage.getItem(STORAGE_PPU)) ppuEl.value = localStorage.getItem(STORAGE_PPU);
@@ -254,6 +258,14 @@
     outputEl.addEventListener('input', () => {
       localStorage.setItem(STORAGE_TXT, outputEl.value);
     });
+
+    function clearSelectedPhotos(message = '已清除已選照片。') {
+      currentObjectUrls.forEach(url => URL.revokeObjectURL(url));
+      currentObjectUrls = [];
+      thumbsEl.innerHTML = '';
+      photosEl.value = '';
+      statusEl.textContent = message;
+    }
 
     function getTodayStr() {
       const now = new Date();
@@ -281,6 +293,8 @@
     }
 
     photosEl.addEventListener('change', () => {
+      currentObjectUrls.forEach(url => URL.revokeObjectURL(url));
+      currentObjectUrls = [];
       thumbsEl.innerHTML = '';
       const files = Array.from(photosEl.files || []);
       if (files.length > 10) {
@@ -289,11 +303,17 @@
         return;
       }
       files.forEach(f => {
+        const url = URL.createObjectURL(f);
+        currentObjectUrls.push(url);
         const img = document.createElement('img');
-        img.src = URL.createObjectURL(f);
+        img.src = url;
         thumbsEl.appendChild(img);
       });
       statusEl.textContent = files.length ? `已選取 ${files.length} 張照片。` : '準備就緒。';
+    });
+
+    clearPhotosBtn.addEventListener('click', () => {
+      clearSelectedPhotos();
     });
 
     function sleep(ms) {
