@@ -24,7 +24,7 @@
       color: var(--text);
     }
     .wrap {
-      max-width: 720px;
+      max-width: 740px;
       margin: 0 auto;
       background: var(--card);
       border-radius: 16px;
@@ -41,6 +41,11 @@
       font-size: 14px;
       line-height: 1.5;
     }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
     .group {
       margin-bottom: 16px;
     }
@@ -52,6 +57,7 @@
     }
     input[type="text"],
     input[type="password"],
+    input[type="number"],
     input[type="file"] {
       width: 100%;
       padding: 10px 12px;
@@ -64,6 +70,7 @@
       margin-top: 4px;
       font-size: 12px;
       color: var(--muted);
+      line-height: 1.4;
     }
     .thumbs {
       display: grid;
@@ -132,7 +139,7 @@
     }
     textarea {
       width: 100%;
-      min-height: 260px;
+      min-height: 300px;
       padding: 12px;
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -147,7 +154,7 @@
 <body>
   <div class="wrap">
     <h1>課本單字＆片語擷取器</h1>
-    <p class="desc">免費額度建議每次選 1～3 張照片，內建暫時忙碌自動重試與間隔停頓，整理成可下載的 TXT 檔案。</p>
+    <p class="desc">依頁碼推斷 Unit，自動彙整成「unit X → 片語 → 內容」格式並去重累加，方便匯出 .txt 檔。</p>
 
     <div class="group">
       <label for="apiKey">Gemini API Key</label>
@@ -155,13 +162,20 @@
       <div class="note">僅儲存在目前瀏覽器本機，不會上傳到其他伺服器。</div>
     </div>
 
-    <div class="group">
-      <label for="modelName">模型名稱</label>
-      <input id="modelName" type="text" value="gemini-3.5-flash-lite" />
+    <div class="grid-2">
+      <div class="group">
+        <label for="modelName">模型名稱</label>
+        <input id="modelName" type="text" value="gemini-3.5-flash-lite" />
+      </div>
+      <div class="group">
+        <label for="pagesPerUnit">每幾頁一個 Unit（頁碼推斷用）</label>
+        <input id="pagesPerUnit" type="number" min="1" value="10" />
+        <div class="note">例如設 10：第 1～10 頁為 unit 1，第 11～20 頁為 unit 2。若照片有明確標示 Unit 則優先採用。</div>
+      </div>
     </div>
 
     <div class="group">
-      <label for="photos">選取照片（建議每次 1～3 張，最多 10 張）</label>
+      <label for="photos">選取照片（免費版建議每次 1～3 張，最多 10 張）</label>
       <input id="photos" type="file" accept="image/*" multiple />
     </div>
 
@@ -178,13 +192,14 @@
 
     <div class="result-box">
       <div class="result-title">辨識結果（TXT）</div>
-      <textarea id="output" placeholder="辨識完成後，內容會顯示在這裡，並自動接續累加..."></textarea>
+      <textarea id="output" placeholder="辨識完成後，內容會依 unit 彙整顯示在這裡..."></textarea>
     </div>
   </div>
 
   <script>
     const apiKeyEl = document.getElementById('apiKey');
     const modelEl = document.getElementById('modelName');
+    const ppuEl = document.getElementById('pagesPerUnit');
     const photosEl = document.getElementById('photos');
     const thumbsEl = document.getElementById('thumbs');
     const runBtn = document.getElementById('runBtn');
@@ -196,10 +211,12 @@
 
     const STORAGE_KEY = 'new_vocab_gemini_key_v1';
     const STORAGE_MODEL = 'new_vocab_gemini_model_v1';
-    const STORAGE_TXT = 'new_vocab_txt_v1';
+    const STORAGE_PPU = 'new_vocab_pages_per_unit_v1';
+    const STORAGE_TXT = 'new_vocab_txt_v2';
 
     if (localStorage.getItem(STORAGE_KEY)) apiKeyEl.value = localStorage.getItem(STORAGE_KEY);
     if (localStorage.getItem(STORAGE_MODEL)) modelEl.value = localStorage.getItem(STORAGE_MODEL);
+    if (localStorage.getItem(STORAGE_PPU)) ppuEl.value = localStorage.getItem(STORAGE_PPU);
     if (localStorage.getItem(STORAGE_TXT)) outputEl.value = localStorage.getItem(STORAGE_TXT);
 
     outputEl.addEventListener('input', () => {
@@ -258,18 +275,18 @@
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const prompt = `
 請辨識這張英文課本照片，嚴格以 JSON 格式回傳：
-1. unit：單元編號（整數或 null）。
-2. page：頁碼（整數或 null）。
-3. phrases：片語陣列，每項包含 term（英文片語）與 meaning（中文解釋，多義用「、」或「 / 」分隔）。
-4. words：單字陣列，每項包含 term（英文單字）、pos（詞性如 n., v., adj., adv.）、meaning（中文解釋）。
-只擷取照片上清楚可見的內容，不要腦補。
+1. unit：若照片有明確寫出 Unit 編號則回傳整數，否則回傳 null。
+2. page：本頁頁碼（整數或 null）。
+3. phrases：片語陣列，每項包含 term（英文片語）與 meaning（中文解釋，多義用「、」或「 / 」分隔，勿用分號）。
+4. words：單字陣列，每項包含 term（英文單字）、pos（詞性縮寫如 n., v., adj., adv., prep.）、meaning（中文解釋，勿用分號）。
+只擷取照片上清楚可見的內容，不要自行腦補。
 
 JSON 範例：
 {
-  "unit": 1,
-  "page": 5,
-  "phrases": [{"term": "take part in", "meaning": "參加"}],
-  "words": [{"term": "prepare", "pos": "v.", "meaning": "準備"}]
+  "unit": 2,
+  "page": 7,
+  "phrases": [{"term": "agree with", "meaning": "認同"}],
+  "words": [{"term": "against", "pos": "prep.", "meaning": "反對"}]
 }
 `;
       const maxRetries = 4;
@@ -310,100 +327,18 @@ JSON 範例：
       }
     }
 
-    function formatBlock(item) {
-      const u = item.unit ?? '?';
-      const p = item.page ?? '?';
-      const phraseLines = (item.phrases || [])
-        .filter(x => x.term && x.meaning)
-        .map(x => `${String(x.term).trim()},${String(x.meaning).replace(/;/g, '；').trim()};`);
-      const wordLines = (item.words || [])
-        .filter(x => x.term && x.meaning)
-        .map(x => {
-          const pos = String(x.pos || '').trim();
-          return `${String(x.term).trim()},${pos ? pos + ' ' : ''}${String(x.meaning).replace(/;/g, '；').trim()};`;
-        });
+    function resolveUnitNumber(item, pagesPerUnit) {
+      const explicitUnit = Number(String(item.unit ?? '').match(/\d+/)?.[0] || 0);
+      if (explicitUnit > 0) return explicitUnit;
 
-      return [
-        `=== Unit ${u} | Page ${p} ===`,
-        '片語',
-        ...phraseLines,
-        '',
-        '單字',
-        ...wordLines
-      ].join('\n');
+      const pageNum = Number(String(item.page ?? '').match(/\d+/)?.[0] || 0);
+      if (pageNum > 0) {
+        return Math.ceil(pageNum / Math.max(1, pagesPerUnit));
+      }
+      return 1;
     }
 
-    runBtn.addEventListener('click', async () => {
-      const apiKey = apiKeyEl.value.trim();
-      const model = modelEl.value.trim() || 'gemini-3.5-flash-lite';
-      const files = Array.from(photosEl.files || []);
-
-      if (!apiKey) {
-        alert('請先輸入 Gemini API Key。');
-        return;
-      }
-      if (!files.length) {
-        alert('請先選取至少 1 張照片。');
-        return;
-      }
-
-      localStorage.setItem(STORAGE_KEY, apiKey);
-      localStorage.setItem(STORAGE_MODEL, model);
-
-      runBtn.disabled = true;
-      const blocks = [];
-
-      try {
-        for (let i = 0; i < files.length; i++) {
-          statusEl.textContent = `處理中：第 ${i + 1} / ${files.length} 張...`;
-          const b64 = await resizeToJpegBase64(files[i]);
-          const parsed = await askGeminiWithRetry(apiKey, model, b64, i + 1, files.length);
-          if (parsed) blocks.push(formatBlock(parsed));
-
-          if (i < files.length - 1) {
-            statusEl.textContent = `已完成第 ${i + 1} 張，休息 2 秒後繼續下一張...`;
-            await sleep(2000);
-          }
-        }
-
-        const chunk = blocks.join('\n\n');
-        const nextText = outputEl.value.trim()
-          ? `${outputEl.value.trim()}\n\n${chunk}`
-          : chunk;
-
-        outputEl.value = nextText;
-        localStorage.setItem(STORAGE_TXT, nextText);
-        statusEl.textContent = `完成！共處理 ${files.length} 張照片。`;
-      } catch (err) {
-        statusEl.textContent = `辨識失敗：${err.message}`;
-      } finally {
-        runBtn.disabled = false;
-      }
-    });
-
-    copyBtn.addEventListener('click', async () => {
-      if (!outputEl.value.trim()) return alert('目前沒有內容可複製。');
-      await navigator.clipboard.writeText(outputEl.value);
-      statusEl.textContent = '已複製到剪貼簿。';
-    });
-
-    dlBtn.addEventListener('click', () => {
-      if (!outputEl.value.trim()) return alert('目前沒有內容可下載。');
-      const blob = new Blob([outputEl.value], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'vocabulary.txt';
-      a.click();
-      URL.revokeObjectURL(url);
-    });
-
-    clearBtn.addEventListener('click', () => {
-      if (!confirm('確定要清空目前的辨識結果嗎？')) return;
-      outputEl.value = '';
-      localStorage.removeItem(STORAGE_TXT);
-      statusEl.textContent = '已清空結果。';
-    });
-  </script>
-</body>
-</html>
+    // 解析既有文字框內容，以便累加合併與去重
+    function parseExistingText(text) {
+      const map = new Map(); // unitNum -> { phrases: Set, words: Set }
+      if (!text || !text.trim()) return map;
