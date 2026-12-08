@@ -76,16 +76,44 @@
     }
     .thumbs {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
-      gap: 10px;
+      grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+      gap: 12px;
       margin-bottom: 18px;
     }
-    .thumbs img {
-      width: 100%;
-      height: 100px;
-      object-fit: cover;
+    .thumb-card {
+      position: relative;
       border-radius: 10px;
+      overflow: hidden;
       border: 1px solid #e2e8f0;
+      background: #f8fafc;
+      height: 110px;
+    }
+    .thumb-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .remove-photo-btn {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      width: 26px;
+      height: 26px;
+      min-width: 26px;
+      padding: 0;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #fff;
+      font-size: 16px;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+    }
+    .remove-photo-btn:hover {
+      background: #dc2626;
     }
     .actions {
       display: flex;
@@ -204,7 +232,7 @@
 
     <div class="actions">
       <button id="runBtn" class="primary" type="button">開始辨識</button>
-      <button id="clearPhotosBtn" class="secondary" type="button">清除已選照片</button>
+      <button id="clearPhotosBtn" class="secondary" type="button">一鍵清除照片</button>
       <button id="saveDriveBtn" class="drive-btn" type="button">存到 Google Drive（unit+日期.txt）</button>
       <button id="copyBtn" class="secondary" type="button">複製結果</button>
       <button id="dlBtn" class="secondary" type="button">本機下載 .txt</button>
@@ -246,6 +274,7 @@
     const STORAGE_DRIVE_SECRET = 'new_vocab_drive_secret_v2';
     const STORAGE_TXT = 'new_vocab_txt_v2';
 
+    let selectedFiles = [];
     let currentObjectUrls = [];
 
     if (localStorage.getItem(STORAGE_KEY)) apiKeyEl.value = localStorage.getItem(STORAGE_KEY);
@@ -259,368 +288,41 @@
       localStorage.setItem(STORAGE_TXT, outputEl.value);
     });
 
-    function clearSelectedPhotos(message = '已清除已選照片。') {
+    function renderThumbnails() {
       currentObjectUrls.forEach(url => URL.revokeObjectURL(url));
       currentObjectUrls = [];
       thumbsEl.innerHTML = '';
-      photosEl.value = '';
-      statusEl.textContent = message;
-    }
 
-    function getTodayStr() {
-      const now = new Date();
-      const y = now.getFullYear();
-      const m = String(now.getMonth() + 1).padStart(2, '0');
-      const d = String(now.getDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
-    }
-
-    function getDetectedUnits(text) {
-      const matches = Array.from(String(text || '').matchAll(/^unit\s+(\d+)$/gim));
-      return Array.from(new Set(matches.map(m => Number(m[1]))));
-    }
-
-    function buildDefaultFileName(text) {
-      const dateStr = getTodayStr();
-      const units = getDetectedUnits(text);
-      if (units.length === 1) {
-        return `unit${units[0]}_${dateStr}.txt`;
-      }
-      if (units.length > 1) {
-        return `unit${units.join('-')}_${dateStr}.txt`;
-      }
-      return `unit_${dateStr}.txt`;
-    }
-
-    photosEl.addEventListener('change', () => {
-      currentObjectUrls.forEach(url => URL.revokeObjectURL(url));
-      currentObjectUrls = [];
-      thumbsEl.innerHTML = '';
-      const files = Array.from(photosEl.files || []);
-      if (files.length > 10) {
-        alert('一次最多請選 10 張照片，請重新選取。');
-        photosEl.value = '';
-        return;
-      }
-      files.forEach(f => {
-        const url = URL.createObjectURL(f);
+      selectedFiles.forEach((file, index) => {
+        const url = URL.createObjectURL(file);
         currentObjectUrls.push(url);
+
+        const card = document.createElement('div');
+        card.className = 'thumb-card';
+
         const img = document.createElement('img');
         img.src = url;
-        thumbsEl.appendChild(img);
-      });
-      statusEl.textContent = files.length ? `已選取 ${files.length} 張照片。` : '準備就緒。';
-    });
+        img.alt = file.name || `photo-${index + 1}`;
 
-    clearPhotosBtn.addEventListener('click', () => {
-      clearSelectedPhotos();
-    });
-
-    function sleep(ms) {
-      return new Promise(resolve => setTimeout(resolve, ms));
-    }
-
-    function resizeToJpegBase64(file, maxWidth = 1400, quality = 0.8) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const img = new Image();
-          img.onload = () => {
-            let w = img.width;
-            let h = img.height;
-            if (w > maxWidth) {
-              h = Math.round((h * maxWidth) / w);
-              w = maxWidth;
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = w;
-            canvas.height = h;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, w, h);
-            const dataUrl = canvas.toDataURL('image/jpeg', quality);
-            resolve(dataUrl.split(',')[1]);
-          };
-          img.onerror = reject;
-          img.src = reader.result;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-    }
-
-    async function askGeminiWithRetry(apiKey, model, base64, pageIndex, totalPages) {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const prompt = `
-請辨識這張英文課本照片，嚴格以 JSON 格式回傳：
-1. unit：若照片有明確寫出 Unit 編號則回傳整數，否則回傳 null。
-2. page：本頁頁碼（整數或 null）。
-3. phrases：片語陣列，每項包含 term（英文片語）與 meaning（中文解釋，多義用「、」或「 / 」分隔，勿用分號）。
-4. words：單字陣列，每項包含 term（英文單字）、pos（詞性縮寫如 n., v., adj., adv., prep.）、meaning（中文解釋，勿用分號）。
-只擷取照片上清楚可見的內容，不要自行腦補。
-
-JSON 範例：
-{
-  "unit": 2,
-  "page": 7,
-  "phrases": [{"term": "agree with", "meaning": "認同"}],
-  "words": [{"term": "against", "pos": "prep.", "meaning": "反對"}]
-}
-`;
-      const maxRetries = 4;
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        const resp = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: 'image/jpeg', data: base64 } }
-              ]
-            }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.1
-            }
-          })
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'remove-photo-btn';
+        removeBtn.title = '移除這張照片';
+        removeBtn.setAttribute('aria-label', '移除這張照片');
+        removeBtn.textContent = '×';
+        removeBtn.addEventListener('click', () => {
+          selectedFiles.splice(index, 1);
+          if (selectedFiles.length === 0) {
+            photosEl.value = '';
+          }
+          renderThumbnails();
+          statusEl.textContent = selectedFiles.length
+            ? `已移除 1 張，目前剩餘 ${selectedFiles.length} 張照片。`
+            : '已清除所有照片。';
         });
 
-        if (resp.ok) {
-          const data = await resp.json();
-          const text = (((data.candidates || [])[0] || {}).content || {}).parts?.[0]?.text;
-          return text ? JSON.parse(text) : null;
-        }
-
-        const errText = await resp.text();
-        const isTransient = resp.status === 503 || resp.status === 429 || resp.status === 500;
-        if (isTransient && attempt < maxRetries) {
-          const waitSec = (attempt + 1) * 4;
-          statusEl.textContent = `第 ${pageIndex}/${totalPages} 張遇到忙碌（${resp.status}），${waitSec} 秒後自動重試（第 ${attempt + 1}/${maxRetries} 次）...`;
-          await sleep(waitSec * 1000);
-          continue;
-        }
-
-        throw new Error(`HTTP ${resp.status}：${errText}`);
-      }
+        card.appendChild(img);
+        card.appendChild(removeBtn);
+        thumbsEl.appendChild(card);
+      });
     }
-
-    function resolveUnitNumber(item, pagesPerUnit) {
-      const explicitUnit = Number(String(item.unit ?? '').match(/\d+/)?.[0] || 0);
-      if (explicitUnit > 0) return explicitUnit;
-
-      const pageNum = Number(String(item.page ?? '').match(/\d+/)?.[0] || 0);
-      if (pageNum > 0) {
-        return Math.ceil(pageNum / Math.max(1, pagesPerUnit));
-      }
-      return 1;
-    }
-
-    function parseExistingText(text) {
-      const map = new Map();
-      if (!text || !text.trim()) return map;
-
-      let currentUnit = null;
-      let section = null;
-
-      const lines = text.split(/\r?\n/);
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line) continue;
-
-        const unitMatch = line.match(/^unit\s+(\d+)$/i);
-        if (unitMatch) {
-          currentUnit = Number(unitMatch[1]);
-          if (!map.has(currentUnit)) {
-            map.set(currentUnit, { phrases: new Set(), words: new Set() });
-          }
-          section = null;
-          continue;
-        }
-
-        if (line === '片語') {
-          section = 'phrases';
-          continue;
-        }
-        if (line === '內容' || line === '單字') {
-          section = 'words';
-          continue;
-        }
-        if (line.startsWith('===')) {
-          section = null;
-          continue;
-        }
-
-        if (currentUnit !== null && section) {
-          const bucket = map.get(currentUnit);
-          if (section === 'phrases') bucket.phrases.add(line);
-          if (section === 'words') bucket.words.add(line);
-        }
-      }
-      return map;
-    }
-
-    function renderGroupedOutput(map) {
-      const units = Array.from(map.keys()).sort((a, b) => a - b);
-      const blocks = [];
-
-      for (const u of units) {
-        const bucket = map.get(u);
-        const phraseArr = Array.from(bucket.phrases);
-        const wordArr = Array.from(bucket.words);
-
-        const lines = [
-          `unit ${u}`,
-          '片語',
-          ...phraseArr,
-          '',
-          '內容',
-          ...wordArr
-        ];
-        blocks.push(lines.join('\n'));
-      }
-
-      return blocks.join('\n\n') + (blocks.length ? '\n' : '');
-    }
-
-    runBtn.addEventListener('click', async () => {
-      const apiKey = apiKeyEl.value.trim();
-      const model = modelEl.value.trim() || 'gemini-3.5-flash-lite';
-      const pagesPerUnit = Math.max(1, Number(ppuEl.value) || 10);
-      const files = Array.from(photosEl.files || []);
-
-      if (!apiKey) {
-        alert('請先輸入 Gemini API Key。');
-        return;
-      }
-      if (!files.length) {
-        alert('請先選取至少 1 張照片。');
-        return;
-      }
-
-      localStorage.setItem(STORAGE_KEY, apiKey);
-      localStorage.setItem(STORAGE_MODEL, model);
-      localStorage.setItem(STORAGE_PPU, String(pagesPerUnit));
-
-      runBtn.disabled = true;
-      const unitMap = parseExistingText(outputEl.value);
-
-      try {
-        for (let i = 0; i < files.length; i++) {
-          statusEl.textContent = `處理中：第 ${i + 1} / ${files.length} 張...`;
-          const b64 = await resizeToJpegBase64(files[i]);
-          const parsed = await askGeminiWithRetry(apiKey, model, b64, i + 1, files.length);
-
-          if (parsed) {
-            const u = resolveUnitNumber(parsed, pagesPerUnit);
-            if (!unitMap.has(u)) {
-              unitMap.set(u, { phrases: new Set(), words: new Set() });
-            }
-            const bucket = unitMap.get(u);
-
-            (parsed.phrases || []).forEach(x => {
-              const term = String(x.term || '').trim();
-              const meaning = String(x.meaning || '').replace(/;/g, '；').trim();
-              if (term && meaning) bucket.phrases.add(`${term},${meaning};`);
-            });
-
-            (parsed.words || []).forEach(x => {
-              const term = String(x.term || '').trim();
-              const pos = String(x.pos || '').trim();
-              const meaning = String(x.meaning || '').replace(/;/g, '；').trim();
-              if (term && meaning) {
-                const posPart = pos ? `${pos} ` : '';
-                bucket.words.add(`${term},${posPart}${meaning};`);
-              }
-            });
-          }
-
-          if (i < files.length - 1) {
-            statusEl.textContent = `已完成第 ${i + 1} 張，休息 2 秒後繼續下一張...`;
-            await sleep(2000);
-          }
-        }
-
-        const formatted = renderGroupedOutput(unitMap);
-        outputEl.value = formatted;
-        localStorage.setItem(STORAGE_TXT, formatted);
-        statusEl.textContent = `完成！共處理 ${files.length} 張照片。建議檔名：${buildDefaultFileName(formatted)}`;
-      } catch (err) {
-        statusEl.textContent = `辨識失敗：${err.message}`;
-      } finally {
-        runBtn.disabled = false;
-      }
-    });
-
-    saveDriveBtn.addEventListener('click', async () => {
-      const content = outputEl.value;
-      const driveUrl = driveUrlEl.value.trim() || DEFAULT_DRIVE_URL;
-      const secret = driveSecretEl.value.trim() || DEFAULT_DRIVE_SECRET;
-
-      if (!content.trim()) {
-        alert('目前沒有辨識結果可存檔。');
-        return;
-      }
-
-      localStorage.setItem(STORAGE_DRIVE_URL, driveUrl);
-      localStorage.setItem(STORAGE_DRIVE_SECRET, secret);
-
-      const defaultName = buildDefaultFileName(content);
-      const customName = prompt('請確認要存入 Google Drive 的檔名：', defaultName);
-      if (!customName) return;
-
-      const finalName = customName.trim().endsWith('.txt') ? customName.trim() : `${customName.trim()}.txt`;
-
-      saveDriveBtn.disabled = true;
-      statusEl.textContent = `正在將 ${finalName} 存到 Google Drive...`;
-
-      try {
-        const resp = await fetch(driveUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            secret,
-            fileName: finalName,
-            content
-          })
-        });
-
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) {
-          throw new Error(data.error || `HTTP ${resp.status}`);
-        }
-
-        statusEl.textContent = `已存入 Google Drive！\n檔名：${data.fileName}\n連結：${data.url}`;
-      } catch (err) {
-        statusEl.textContent = `存檔失敗：${err.message}`;
-      } finally {
-        saveDriveBtn.disabled = false;
-      }
-    });
-
-    copyBtn.addEventListener('click', async () => {
-      if (!outputEl.value.trim()) return alert('目前沒有內容可複製。');
-      await navigator.clipboard.writeText(outputEl.value);
-      statusEl.textContent = '已複製到剪貼簿。';
-    });
-
-    dlBtn.addEventListener('click', () => {
-      if (!outputEl.value.trim()) return alert('目前沒有內容可下載。');
-      const fileName = buildDefaultFileName(outputEl.value);
-      const blob = new Blob([outputEl.value], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.click();
-      URL.revokeObjectURL(url);
-    });
-
-    clearBtn.addEventListener('click', () => {
-      if (!confirm('確定要清空目前的辨識結果嗎？')) return;
-      outputEl.value = '';
-      localStorage.removeItem(STORAGE_TXT);
-      statusEl.textContent = '已清空結果。';
-    });
-  </script>
-</body>
-</html>
