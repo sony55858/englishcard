@@ -277,7 +277,23 @@
       if (units.length > 1) {
         return `unit${units.join('-')}_${dateStr}.txt`;
       }
-      return `unit_${dateStr}.txt`; }  photosEl.addEventListener('change', () => { thumbsEl.innerHTML = ''; const files = Array.from(photosEl.files \vert{}\vert{} []); if (files.length > 10) { alert('一次最多請選 10 張照片，請重新選取。'); photosEl.value = ''; return; } files.forEach(f => { const img = document.createElement('img'); img.src = URL.createObjectURL(f); thumbsEl.appendChild(img); }); statusEl.textContent = files.length ? `已選取 ${files.length} 張照片。` : '準備就緒。';
+      return `unit_${dateStr}.txt`;
+    }
+
+    photosEl.addEventListener('change', () => {
+      thumbsEl.innerHTML = '';
+      const files = Array.from(photosEl.files || []);
+      if (files.length > 10) {
+        alert('一次最多請選 10 張照片，請重新選取。');
+        photosEl.value = '';
+        return;
+      }
+      files.forEach(f => {
+        const img = document.createElement('img');
+        img.src = URL.createObjectURL(f);
+        thumbsEl.appendChild(img);
+      });
+      statusEl.textContent = files.length ? `已選取 ${files.length} 張照片。` : '準備就緒。';
     });
 
     function sleep(ms) {
@@ -319,4 +335,272 @@
 1. unit：若照片有明確寫出 Unit 編號則回傳整數，否則回傳 null。
 2. page：本頁頁碼（整數或 null）。
 3. phrases：片語陣列，每項包含 term（英文片語）與 meaning（中文解釋，多義用「、」或「 / 」分隔，勿用分號）。
-4. words：單字陣列，每項包含 term（英文單字）、pos（詞性
+4. words：單字陣列，每項包含 term（英文單字）、pos（詞性縮寫如 n., v., adj., adv., prep.）、meaning（中文解釋，勿用分號）。
+只擷取照片上清楚可見的內容，不要自行腦補。
+
+JSON 範例：
+{
+  "unit": 2,
+  "page": 7,
+  "phrases": [{"term": "agree with", "meaning": "認同"}],
+  "words": [{"term": "against", "pos": "prep.", "meaning": "反對"}]
+}
+`;
+      const maxRetries = 4;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: 'image/jpeg', data: base64 } }
+              ]
+            }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.1
+            }
+          })
+        });
+
+        if (resp.ok) {
+          const data = await resp.json();
+          const text = (((data.candidates || [])[0] || {}).content || {}).parts?.[0]?.text;
+          return text ? JSON.parse(text) : null;
+        }
+
+        const errText = await resp.text();
+        const isTransient = resp.status === 503 || resp.status === 429 || resp.status === 500;
+        if (isTransient && attempt < maxRetries) {
+          const waitSec = (attempt + 1) * 4;
+          statusEl.textContent = `第 ${pageIndex}/${totalPages} 張遇到忙碌（${resp.status}），${waitSec} 秒後自動重試（第 ${attempt + 1}/${maxRetries} 次）...`;
+          await sleep(waitSec * 1000);
+          continue;
+        }
+
+        throw new Error(`HTTP ${resp.status}：${errText}`);
+      }
+    }
+
+    function resolveUnitNumber(item, pagesPerUnit) {
+      const explicitUnit = Number(String(item.unit ?? '').match(/\d+/)?.[0] || 0);
+      if (explicitUnit > 0) return explicitUnit;
+
+      const pageNum = Number(String(item.page ?? '').match(/\d+/)?.[0] || 0);
+      if (pageNum > 0) {
+        return Math.ceil(pageNum / Math.max(1, pagesPerUnit));
+      }
+      return 1;
+    }
+
+    function parseExistingText(text) {
+      const map = new Map();
+      if (!text || !text.trim()) return map;
+
+      let currentUnit = null;
+      let section = null;
+
+      const lines = text.split(/\r?\n/);
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+
+        const unitMatch = line.match(/^unit\s+(\d+)$/i);
+        if (unitMatch) {
+          currentUnit = Number(unitMatch[1]);
+          if (!map.has(currentUnit)) {
+            map.set(currentUnit, { phrases: new Set(), words: new Set() });
+          }
+          section = null;
+          continue;
+        }
+
+        if (line === '片語') {
+          section = 'phrases';
+          continue;
+        }
+        if (line === '內容' || line === '單字') {
+          section = 'words';
+          continue;
+        }
+        if (line.startsWith('===')) {
+          section = null;
+          continue;
+        }
+
+        if (currentUnit !== null && section) {
+          const bucket = map.get(currentUnit);
+          if (section === 'phrases') bucket.phrases.add(line);
+          if (section === 'words') bucket.words.add(line);
+        }
+      }
+      return map;
+    }
+
+    function renderGroupedOutput(map) {
+      const units = Array.from(map.keys()).sort((a, b) => a - b);
+      const blocks = [];
+
+      for (const u of units) {
+        const bucket = map.get(u);
+        const phraseArr = Array.from(bucket.phrases);
+        const wordArr = Array.from(bucket.words);
+
+        const lines = [
+          `unit ${u}`,
+          '片語',
+          ...phraseArr,
+          '',
+          '內容',
+          ...wordArr
+        ];
+        blocks.push(lines.join('\n'));
+      }
+
+      return blocks.join('\n\n') + (blocks.length ? '\n' : '');
+    }
+
+    runBtn.addEventListener('click', async () => {
+      const apiKey = apiKeyEl.value.trim();
+      const model = modelEl.value.trim() || 'gemini-3.5-flash-lite';
+      const pagesPerUnit = Math.max(1, Number(ppuEl.value) || 10);
+      const files = Array.from(photosEl.files || []);
+
+      if (!apiKey) {
+        alert('請先輸入 Gemini API Key。');
+        return;
+      }
+      if (!files.length) {
+        alert('請先選取至少 1 張照片。');
+        return;
+      }
+
+      localStorage.setItem(STORAGE_KEY, apiKey);
+      localStorage.setItem(STORAGE_MODEL, model);
+      localStorage.setItem(STORAGE_PPU, String(pagesPerUnit));
+
+      runBtn.disabled = true;
+      const unitMap = parseExistingText(outputEl.value);
+
+      try {
+        for (let i = 0; i < files.length; i++) {
+          statusEl.textContent = `處理中：第 ${i + 1} / ${files.length} 張...`;
+          const b64 = await resizeToJpegBase64(files[i]);
+          const parsed = await askGeminiWithRetry(apiKey, model, b64, i + 1, files.length);
+
+          if (parsed) {
+            const u = resolveUnitNumber(parsed, pagesPerUnit);
+            if (!unitMap.has(u)) {
+              unitMap.set(u, { phrases: new Set(), words: new Set() });
+            }
+            const bucket = unitMap.get(u);
+
+            (parsed.phrases || []).forEach(x => {
+              const term = String(x.term || '').trim();
+              const meaning = String(x.meaning || '').replace(/;/g, '；').trim();
+              if (term && meaning) bucket.phrases.add(`${term},${meaning};`);
+            });
+
+            (parsed.words || []).forEach(x => {
+              const term = String(x.term || '').trim();
+              const pos = String(x.pos || '').trim();
+              const meaning = String(x.meaning || '').replace(/;/g, '；').trim();
+              if (term && meaning) {
+                const posPart = pos ? `${pos} ` : '';
+                bucket.words.add(`${term},${posPart}${meaning};`);
+              }
+            });
+          }
+
+          if (i < files.length - 1) {
+            statusEl.textContent = `已完成第 ${i + 1} 張，休息 2 秒後繼續下一張...`;
+            await sleep(2000);
+          }
+        }
+
+        const formatted = renderGroupedOutput(unitMap);
+        outputEl.value = formatted;
+        localStorage.setItem(STORAGE_TXT, formatted);
+        statusEl.textContent = `完成！共處理 ${files.length} 張照片。建議檔名：${buildDefaultFileName(formatted)}`;
+      } catch (err) {
+        statusEl.textContent = `辨識失敗：${err.message}`;
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+
+    saveDriveBtn.addEventListener('click', async () => {
+      const content = outputEl.value;
+      const driveUrl = driveUrlEl.value.trim() || DEFAULT_DRIVE_URL;
+      const secret = driveSecretEl.value.trim() || DEFAULT_DRIVE_SECRET;
+
+      if (!content.trim()) {
+        alert('目前沒有辨識結果可存檔。');
+        return;
+      }
+
+      localStorage.setItem(STORAGE_DRIVE_URL, driveUrl);
+      localStorage.setItem(STORAGE_DRIVE_SECRET, secret);
+
+      const defaultName = buildDefaultFileName(content);
+      const customName = prompt('請確認要存入 Google Drive 的檔名：', defaultName);
+      if (!customName) return;
+
+      const finalName = customName.trim().endsWith('.txt') ? customName.trim() : `${customName.trim()}.txt`;
+
+      saveDriveBtn.disabled = true;
+      statusEl.textContent = `正在將 ${finalName} 存到 Google Drive...`;
+
+      try {
+        const resp = await fetch(driveUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            secret,
+            fileName: finalName,
+            content
+          })
+        });
+
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `HTTP ${resp.status}`);
+        }
+
+        statusEl.textContent = `已存入 Google Drive！\n檔名：${data.fileName}\n連結：${data.url}`;
+      } catch (err) {
+        statusEl.textContent = `存檔失敗：${err.message}`;
+      } finally {
+        saveDriveBtn.disabled = false;
+      }
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      if (!outputEl.value.trim()) return alert('目前沒有內容可複製。');
+      await navigator.clipboard.writeText(outputEl.value);
+      statusEl.textContent = '已複製到剪貼簿。';
+    });
+
+    dlBtn.addEventListener('click', () => {
+      if (!outputEl.value.trim()) return alert('目前沒有內容可下載。');
+      const fileName = buildDefaultFileName(outputEl.value);
+      const blob = new Blob([outputEl.value], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    clearBtn.addEventListener('click', () => {
+      if (!confirm('確定要清空目前的辨識結果嗎？')) return;
+      outputEl.value = '';
+      localStorage.removeItem(STORAGE_TXT);
+      statusEl.textContent = '已清空結果。';
+    });
+  </script>
+</body>
+</html>
