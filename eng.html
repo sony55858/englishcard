@@ -147,7 +147,7 @@
 <body>
   <div class="wrap">
     <h1>課本單字＆片語擷取器</h1>
-    <p class="desc">選取課本照片（建議每次最多 10 張），自動辨識單元、頁碼、片語與單字，並整理成可下載的 TXT 檔案。</p>
+    <p class="desc">免費額度建議每次選 1～3 張照片，內建暫時忙碌自動重試與間隔停頓，整理成可下載的 TXT 檔案。</p>
 
     <div class="group">
       <label for="apiKey">Gemini API Key</label>
@@ -157,11 +157,11 @@
 
     <div class="group">
       <label for="modelName">模型名稱</label>
-      <input id="modelName" type="text" value="gemini-2.5-flash" />
+      <input id="modelName" type="text" value="gemini-3.5-flash-lite" />
     </div>
 
     <div class="group">
-      <label for="photos">選取照片（建議一次最多 10 張）</label>
+      <label for="photos">選取照片（建議每次 1～3 張，最多 10 張）</label>
       <input id="photos" type="file" accept="image/*" multiple />
     </div>
 
@@ -222,7 +222,11 @@
       statusEl.textContent = files.length ? `已選取 ${files.length} 張照片。` : '準備就緒。';
     });
 
-    function resizeToJpegBase64(file, maxWidth = 1600, quality = 0.82) {
+    function sleep(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function resizeToJpegBase64(file, maxWidth = 1400, quality = 0.8) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => {
@@ -250,7 +254,7 @@
       });
     }
 
-    async function askGemini(apiKey, model, base64) {
+    async function askGeminiWithRetry(apiKey, model, base64, pageIndex, totalPages) {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const prompt = `
 請辨識這張英文課本照片，嚴格以 JSON 格式回傳：
@@ -268,30 +272,42 @@ JSON 範例：
   "words": [{"term": "prepare", "pos": "v.", "meaning": "準備"}]
 }
 `;
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: 'image/jpeg', data: base64 } }
-            ]
-          }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.1
-          }
-        })
-      });
+      const maxRetries = 4;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: 'image/jpeg', data: base64 } }
+              ]
+            }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.1
+            }
+          })
+        });
 
-      if (!resp.ok) {
+        if (resp.ok) {
+          const data = await resp.json();
+          const text = (((data.candidates || [])[0] || {}).content || {}).parts?.[0]?.text;
+          return text ? JSON.parse(text) : null;
+        }
+
         const errText = await resp.text();
+        const isTransient = resp.status === 503 || resp.status === 429 || resp.status === 500;
+        if (isTransient && attempt < maxRetries) {
+          const waitSec = (attempt + 1) * 4;
+          statusEl.textContent = `第 ${pageIndex}/${totalPages} 張遇到忙碌（${resp.status}），${waitSec} 秒後自動重試（第 ${attempt + 1}/${maxRetries} 次）...`;
+          await sleep(waitSec * 1000);
+          continue;
+        }
+
         throw new Error(`HTTP ${resp.status}：${errText}`);
       }
-      const data = await resp.json();
-      const text = (((data.candidates || [])[0] || {}).content || {}).parts?.[0]?.text;
-      return text ? JSON.parse(text) : null;
     }
 
     function formatBlock(item) {
@@ -319,7 +335,7 @@ JSON 範例：
 
     runBtn.addEventListener('click', async () => {
       const apiKey = apiKeyEl.value.trim();
-      const model = modelEl.value.trim() || 'gemini-2.5-flash';
+      const model = modelEl.value.trim() || 'gemini-3.5-flash-lite';
       const files = Array.from(photosEl.files || []);
 
       if (!apiKey) {
@@ -341,8 +357,13 @@ JSON 範例：
         for (let i = 0; i < files.length; i++) {
           statusEl.textContent = `處理中：第 ${i + 1} / ${files.length} 張...`;
           const b64 = await resizeToJpegBase64(files[i]);
-          const parsed = await askGemini(apiKey, model, b64);
+          const parsed = await askGeminiWithRetry(apiKey, model, b64, i + 1, files.length);
           if (parsed) blocks.push(formatBlock(parsed));
+
+          if (i < files.length - 1) {
+            statusEl.textContent = `已完成第 ${i + 1} 張，休息 2 秒後繼續下一張...`;
+            await sleep(2000);
+          }
         }
 
         const chunk = blocks.join('\n\n');
