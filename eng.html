@@ -276,6 +276,7 @@
 
     let selectedFiles = [];
     let currentObjectUrls = [];
+    let isClearingPhotos = false;
 
     if (localStorage.getItem(STORAGE_KEY)) apiKeyEl.value = localStorage.getItem(STORAGE_KEY);
     if (localStorage.getItem(STORAGE_MODEL)) modelEl.value = localStorage.getItem(STORAGE_MODEL);
@@ -288,11 +289,21 @@
       localStorage.setItem(STORAGE_TXT, outputEl.value);
     });
 
-    function renderThumbnails() {
-      currentObjectUrls.forEach(url => URL.revokeObjectURL(url));
+    function revokeAllObjectUrls() {
+      const urls = currentObjectUrls.slice();
       currentObjectUrls = [];
+      urls.forEach(url => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (_) {}
+      });
+    }
+
+    function renderThumbnails() {
+      revokeAllObjectUrls();
       thumbsEl.innerHTML = '';
 
+      const frag = document.createDocumentFragment();
       selectedFiles.forEach((file, index) => {
         const url = URL.createObjectURL(file);
         currentObjectUrls.push(url);
@@ -303,6 +314,7 @@
         const img = document.createElement('img');
         img.src = url;
         img.alt = file.name || `photo-${index + 1}`;
+        img.loading = 'eager';
 
         const removeBtn = document.createElement('button');
         removeBtn.type = 'button';
@@ -311,6 +323,7 @@
         removeBtn.setAttribute('aria-label', '移除這張照片');
         removeBtn.textContent = '×';
         removeBtn.addEventListener('click', () => {
+          if (isClearingPhotos) return;
           selectedFiles.splice(index, 1);
           if (selectedFiles.length === 0) {
             photosEl.value = '';
@@ -323,6 +336,167 @@
 
         card.appendChild(img);
         card.appendChild(removeBtn);
-        thumbsEl.appendChild(card);
+        frag.appendChild(card);
       });
+
+      thumbsEl.appendChild(frag);
+    }
+
+    function clearAllPhotos(message = '已一鍵清除所有照片。') {
+      if (isClearingPhotos) return;
+      isClearingPhotos = true;
+      clearPhotosBtn.disabled = true;
+
+      try {
+        selectedFiles = [];
+        try {
+          photosEl.value = '';
+        } catch (_) {}
+        thumbsEl.innerHTML = '';
+        revokeAllObjectUrls();
+        statusEl.textContent = message;
+      } finally {
+        isClearingPhotos = false;
+        clearPhotosBtn.disabled = false;
+      }
+    }
+
+    function getTodayStr() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function getDetectedUnits(text) {
+      const matches = Array.from(String(text || '').matchAll(/^unit\s+(\d+)$/gim));
+      return Array.from(new Set(matches.map(m => Number(m[1]))));
+    }
+
+    function buildDefaultFileName(text) {
+      const dateStr = getTodayStr();
+      const units = getDetectedUnits(text);
+      if (units.length === 1) {
+        return `unit${units[0]}_${dateStr}.txt`;
+      }
+      if (units.length > 1) {
+        return `unit${units.join('-')}_${dateStr}.txt`;
+      }
+      return `unit_${dateStr}.txt`;
+    }
+
+    photosEl.addEventListener('change', () => {
+      const files = Array.from(photosEl.files || []);
+      if (files.length > 10) {
+        alert('一次最多請選 10 張照片，請重新選取。');
+        photosEl.value = '';
+        return;
+      }
+      selectedFiles = files;
+      renderThumbnails();
+      statusEl.textContent = selectedFiles.length ? `已選取 ${selectedFiles.length} 張照片。` : '準備就緒。';
+    });
+
+    clearPhotosBtn.addEventListener('click', () => {
+      clearAllPhotos();
+    });
+
+    function sleep(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function resizeToJpegBase64(file, maxWidth = 1400, quality = 0.8) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxWidth) {
+              h = Math.round((h * maxWidth) / w);
+              w = maxWidth;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL('image/jpeg', quality);
+            resolve(dataUrl.split(',')[1]);
+          };
+          img.onerror = reject;
+          img.src = reader.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function askGeminiWithRetry(apiKey, model, base64, pageIndex, totalPages) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const prompt = `
+請辨識這張英文課本照片，嚴格以 JSON 格式回傳：
+1. unit：若照片有明確寫出 Unit 編號則回傳整數，否則回傳 null。
+2. page：本頁頁碼（整數或 null）。
+3. phrases：片語陣列，每項包含 term（英文片語）與 meaning（中文解釋，多義用「、」或「 / 」分隔，勿用分號）。
+4. words：單字陣列，每項包含 term（英文單字）、pos（詞性縮寫如 n., v., adj., adv., prep.）、meaning（中文解釋，勿用分號）。
+只擷取照片上清楚可見的內容，不要自行腦補。
+
+JSON 範例：
+{
+  "unit": 2,
+  "page": 7,
+  "phrases": [{"term": "agree with", "meaning": "認同"}],
+  "words": [{"term": "against", "pos": "prep.", "meaning": "反對"}]
+}
+`;
+      const maxRetries = 4;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: 'image/jpeg', data: base64 } }
+              ]
+            }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.1
+            }
+          })
+        });
+
+        if (resp.ok) {
+          const data = await resp.json();
+          const text = (((data.candidates || [])[0] || {}).content || {}).parts?.[0]?.text;
+          return text ? JSON.parse(text) : null;
+        }
+
+        const errText = await resp.text();
+        const isTransient = resp.status === 503 || resp.status === 429 || resp.status === 500;
+        if (isTransient && attempt < maxRetries) {
+          const waitSec = (attempt + 1) * 4;
+          statusEl.textContent = `第 ${pageIndex}/${totalPages} 張遇到忙碌（${resp.status}），${waitSec} 秒後自動重試（第 ${attempt + 1}/${maxRetries} 次）...`;
+          await sleep(waitSec * 1000);
+          continue;
+        }
+
+        throw new Error(`HTTP ${resp.status}：${errText}`);
+      }
+    }
+
+    function resolveUnitNumber(item, pagesPerUnit) {
+      const explicitUnit = Number(String(item.unit ?? '').match(/\d+/)?.[0] || 0);
+      if (explicitUnit > 0) return explicitUnit;
+
+      const pageNum = Number(String(item.page ?? '').match(/\d+/)?.[0] || 0);
+      if (pageNum > 0) {
+        return Math.ceil(pageNum / Math.max(1, pagesPerUnit));
+      }
+      return 1;
     }
