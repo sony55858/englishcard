@@ -12,6 +12,8 @@
       --muted: #64748b;
       --accent: #0f766e;
       --accent-hover: #115e59;
+      --drive: #1d4ed8;
+      --drive-hover: #1e40af;
       --border: #cbd5e1;
       --panel: #f8fafc;
     }
@@ -24,7 +26,7 @@
       color: var(--text);
     }
     .wrap {
-      max-width: 740px;
+      max-width: 760px;
       margin: 0 auto;
       background: var(--card);
       border-radius: 16px;
@@ -107,6 +109,13 @@
     .primary:hover:not(:disabled) {
       background: var(--accent-hover);
     }
+    .drive-btn {
+      background: var(--drive);
+      color: #fff;
+    }
+    .drive-btn:hover:not(:disabled) {
+      background: var(--drive-hover);
+    }
     .secondary {
       background: #e2e8f0;
       color: var(--text);
@@ -124,6 +133,7 @@
       font-size: 13px;
       color: var(--muted);
       white-space: pre-wrap;
+      word-break: break-all;
     }
     .result-box {
       margin-top: 18px;
@@ -154,12 +164,12 @@
 <body>
   <div class="wrap">
     <h1>課本單字＆片語擷取器</h1>
-    <p class="desc">依頁碼推斷 Unit，自動彙整成「unit X → 片語 → 內容」格式並去重累加，方便匯出 .txt 檔。</p>
+    <p class="desc">依頁碼推斷 Unit，自動彙整成「unit X → 片語 → 內容」格式，可一鍵存成 <code>unitX_日期.txt</code> 到 Google Drive。</p>
 
     <div class="group">
       <label for="apiKey">Gemini API Key</label>
       <input id="apiKey" type="password" placeholder="貼上您的 Gemini API Key" />
-      <div class="note">僅儲存在目前瀏覽器本機，不會上傳到其他伺服器。</div>
+      <div class="note">僅儲存在目前瀏覽器本機。</div>
     </div>
 
     <div class="grid-2">
@@ -170,7 +180,18 @@
       <div class="group">
         <label for="pagesPerUnit">每幾頁一個 Unit（頁碼推斷用）</label>
         <input id="pagesPerUnit" type="number" min="1" value="10" />
-        <div class="note">例如設 10：第 1～10 頁為 unit 1，第 11～20 頁為 unit 2。若照片有明確標示 Unit 則優先採用。</div>
+        <div class="note">例如設 10：第 1～10 頁為 unit 1，第 11～20 頁為 unit 2。</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="group">
+        <label for="driveUrl">Google Drive 存檔網址（Apps Script /exec）</label>
+        <input id="driveUrl" type="text" value="https://script.google.com/macros/s/AKfycbweMCSZBKXKX26bff3qGnXXlf82azEoYNNEehNQQ0xVKZtdLYbU2dnqmNEQordPRMyP/exec" />
+      </div>
+      <div class="group">
+        <label for="driveSecret">存檔驗證碼</label>
+        <input id="driveSecret" type="password" value="vocab_2026_secret" />
       </div>
     </div>
 
@@ -183,8 +204,9 @@
 
     <div class="actions">
       <button id="runBtn" class="primary" type="button">開始辨識</button>
+      <button id="saveDriveBtn" class="drive-btn" type="button">存到 Google Drive（unit+日期.txt）</button>
       <button id="copyBtn" class="secondary" type="button">複製結果</button>
-      <button id="dlBtn" class="secondary" type="button">下載 vocabulary.txt</button>
+      <button id="dlBtn" class="secondary" type="button">本機下載 .txt</button>
       <button id="clearBtn" class="danger" type="button">清空結果</button>
     </div>
 
@@ -197,12 +219,18 @@
   </div>
 
   <script>
+    const DEFAULT_DRIVE_URL = 'https://script.google.com/macros/s/AKfycbweMCSZBKXKX26bff3qGnXXlf82azEoYNNEehNQQ0xVKZtdLYbU2dnqmNEQordPRMyP/exec';
+    const DEFAULT_DRIVE_SECRET = 'vocab_2026_secret';
+
     const apiKeyEl = document.getElementById('apiKey');
     const modelEl = document.getElementById('modelName');
     const ppuEl = document.getElementById('pagesPerUnit');
+    const driveUrlEl = document.getElementById('driveUrl');
+    const driveSecretEl = document.getElementById('driveSecret');
     const photosEl = document.getElementById('photos');
     const thumbsEl = document.getElementById('thumbs');
     const runBtn = document.getElementById('runBtn');
+    const saveDriveBtn = document.getElementById('saveDriveBtn');
     const copyBtn = document.getElementById('copyBtn');
     const dlBtn = document.getElementById('dlBtn');
     const clearBtn = document.getElementById('clearBtn');
@@ -212,31 +240,44 @@
     const STORAGE_KEY = 'new_vocab_gemini_key_v1';
     const STORAGE_MODEL = 'new_vocab_gemini_model_v1';
     const STORAGE_PPU = 'new_vocab_pages_per_unit_v1';
+    const STORAGE_DRIVE_URL = 'new_vocab_drive_url_v2';
+    const STORAGE_DRIVE_SECRET = 'new_vocab_drive_secret_v2';
     const STORAGE_TXT = 'new_vocab_txt_v2';
 
     if (localStorage.getItem(STORAGE_KEY)) apiKeyEl.value = localStorage.getItem(STORAGE_KEY);
     if (localStorage.getItem(STORAGE_MODEL)) modelEl.value = localStorage.getItem(STORAGE_MODEL);
     if (localStorage.getItem(STORAGE_PPU)) ppuEl.value = localStorage.getItem(STORAGE_PPU);
+    driveUrlEl.value = localStorage.getItem(STORAGE_DRIVE_URL) || DEFAULT_DRIVE_URL;
+    driveSecretEl.value = localStorage.getItem(STORAGE_DRIVE_SECRET) || DEFAULT_DRIVE_SECRET;
     if (localStorage.getItem(STORAGE_TXT)) outputEl.value = localStorage.getItem(STORAGE_TXT);
 
     outputEl.addEventListener('input', () => {
       localStorage.setItem(STORAGE_TXT, outputEl.value);
     });
 
-    photosEl.addEventListener('change', () => {
-      thumbsEl.innerHTML = '';
-      const files = Array.from(photosEl.files || []);
-      if (files.length > 10) {
-        alert('一次最多請選 10 張照片，請重新選取。');
-        photosEl.value = '';
-        return;
+    function getTodayStr() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function getDetectedUnits(text) {
+      const matches = Array.from(String(text || '').matchAll(/^unit\s+(\d+)$/gim));
+      return Array.from(new Set(matches.map(m => Number(m[1]))));
+    }
+
+    function buildDefaultFileName(text) {
+      const dateStr = getTodayStr();
+      const units = getDetectedUnits(text);
+      if (units.length === 1) {
+        return `unit${units[0]}_${dateStr}.txt`;
       }
-      files.forEach(f => {
-        const img = document.createElement('img');
-        img.src = URL.createObjectURL(f);
-        thumbsEl.appendChild(img);
-      });
-      statusEl.textContent = files.length ? `已選取 ${files.length} 張照片。` : '準備就緒。';
+      if (units.length > 1) {
+        return `unit${units.join('-')}_${dateStr}.txt`;
+      }
+      return `unit_${dateStr}.txt`; }  photosEl.addEventListener('change', () => { thumbsEl.innerHTML = ''; const files = Array.from(photosEl.files \vert{}\vert{} []); if (files.length > 10) { alert('一次最多請選 10 張照片，請重新選取。'); photosEl.value = ''; return; } files.forEach(f => { const img = document.createElement('img'); img.src = URL.createObjectURL(f); thumbsEl.appendChild(img); }); statusEl.textContent = files.length ? `已選取 ${files.length} 張照片。` : '準備就緒。';
     });
 
     function sleep(ms) {
@@ -278,67 +319,4 @@
 1. unit：若照片有明確寫出 Unit 編號則回傳整數，否則回傳 null。
 2. page：本頁頁碼（整數或 null）。
 3. phrases：片語陣列，每項包含 term（英文片語）與 meaning（中文解釋，多義用「、」或「 / 」分隔，勿用分號）。
-4. words：單字陣列，每項包含 term（英文單字）、pos（詞性縮寫如 n., v., adj., adv., prep.）、meaning（中文解釋，勿用分號）。
-只擷取照片上清楚可見的內容，不要自行腦補。
-
-JSON 範例：
-{
-  "unit": 2,
-  "page": 7,
-  "phrases": [{"term": "agree with", "meaning": "認同"}],
-  "words": [{"term": "against", "pos": "prep.", "meaning": "反對"}]
-}
-`;
-      const maxRetries = 4;
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        const resp = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: 'image/jpeg', data: base64 } }
-              ]
-            }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.1
-            }
-          })
-        });
-
-        if (resp.ok) {
-          const data = await resp.json();
-          const text = (((data.candidates || [])[0] || {}).content || {}).parts?.[0]?.text;
-          return text ? JSON.parse(text) : null;
-        }
-
-        const errText = await resp.text();
-        const isTransient = resp.status === 503 || resp.status === 429 || resp.status === 500;
-        if (isTransient && attempt < maxRetries) {
-          const waitSec = (attempt + 1) * 4;
-          statusEl.textContent = `第 ${pageIndex}/${totalPages} 張遇到忙碌（${resp.status}），${waitSec} 秒後自動重試（第 ${attempt + 1}/${maxRetries} 次）...`;
-          await sleep(waitSec * 1000);
-          continue;
-        }
-
-        throw new Error(`HTTP ${resp.status}：${errText}`);
-      }
-    }
-
-    function resolveUnitNumber(item, pagesPerUnit) {
-      const explicitUnit = Number(String(item.unit ?? '').match(/\d+/)?.[0] || 0);
-      if (explicitUnit > 0) return explicitUnit;
-
-      const pageNum = Number(String(item.page ?? '').match(/\d+/)?.[0] || 0);
-      if (pageNum > 0) {
-        return Math.ceil(pageNum / Math.max(1, pagesPerUnit));
-      }
-      return 1;
-    }
-
-    // 解析既有文字框內容，以便累加合併與去重
-    function parseExistingText(text) {
-      const map = new Map(); // unitNum -> { phrases: Set, words: Set }
-      if (!text || !text.trim()) return map;
+4. words：單字陣列，每項包含 term（英文單字）、pos（詞性
